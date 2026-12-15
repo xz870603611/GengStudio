@@ -64,7 +64,7 @@ func process(_ shots: [Shot], ai: Bool, job: Process = Process(), mode: String =
     fm.createFile(atPath: log.path, contents: nil)
     let handle = try FileHandle(forWritingTo: log)
     defer { try? handle.close() }
-    let script = writing ? "dialogue.py" : mode == "cloud" ? "cloud.py" : ai ? "generate.py" : "render.py"
+    let script = mode == "wan22" ? "wan22.py" : writing ? "dialogue.py" : mode == "cloud" ? "cloud.py" : ai ? "generate.py" : "render.py"
     let localAI = writing || ai || shots.contains { $0.lip == true }
     job.executableURL = localAI ? home.appendingPathComponent("venv/bin/python") : URL(fileURLWithPath: "/usr/bin/python3")
     job.arguments = [engine.appendingPathComponent(script).path, input.path]
@@ -86,6 +86,17 @@ func process(_ shots: [Shot], ai: Bool, job: Process = Process(), mode: String =
 struct Studio: App {
     init() {
         try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        if CommandLine.arguments.count == 5 && CommandLine.arguments[1] == "--wan22" {
+            let args = CommandLine.arguments
+            let shot = Shot(prompt: args[4], seconds: Int(args[3]) ?? 0, source: URL(fileURLWithPath: args[2]).path)
+            do {
+                print(try process([shot], ai: true, mode: "wan22").path)
+                exit(0)
+            } catch {
+                print(error.localizedDescription)
+                exit(1)
+            }
+        }
         if let flag = CommandLine.arguments.firstIndex(of: "--drama") {
             do {
                 let idea = CommandLine.arguments.dropFirst(flag + 1).first ?? ""
@@ -158,6 +169,7 @@ struct Editor: View {
     @State private var key = ""
     @State private var cloud = false
     @State private var confirmAI = false
+    @State private var useWan22 = true
     @State private var confirmNew = false
     var shot: Shot { project.shots[index] }
     var total: Int { project.shots.reduce(0) { $0 + $1.seconds } }
@@ -172,13 +184,30 @@ struct Editor: View {
     func render(all: Bool = false, ai: Bool = false, save: URL? = nil) {
         clearPreview()
         let shots = all ? project.shots : [shot]
-        busy = ai ? "正在准备模型并生成画面…" : "正在合成配音和画面…"
+        let mode = ai && useWan22 ? "wan22" : "render"
+        busy = mode == "wan22" ? "Wan 2.2 在本机生成动作，可能需要数分钟…" : ai ? "正在准备模型并生成画面…" : "正在合成配音和画面…"
         let job = Process()
         running = job
         Task {
-            defer { busy = ""; running = nil }
+            let progress = Task { @MainActor in
+                while mode == "wan22" && !Task.isCancelled && running === job {
+                    if job.isRunning, let path = job.arguments?.last {
+                        let log = URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("log")
+                        if let message = try? String(contentsOf: log),
+                           let line = message.split(separator: "\n").last(where: { $0.hasPrefix("Wan 2.2  ") }) {
+                            busy = String(line)
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                }
+            }
+            defer { progress.cancel(); busy = ""; running = nil }
             do {
-                let file = try await Task.detached { try process(shots, ai: ai, job: job) }.value
+                let file = try await Task.detached { try process(shots, ai: ai, job: job, mode: mode) }.value
+                guard running === job else {
+                    try? FileManager.default.removeItem(at: file)
+                    return
+                }
                 if ai {
                     project.shots[index].source = file.path
                     project.shots[index].lip = false
@@ -294,7 +323,7 @@ struct Editor: View {
             }.padding(20)
             Divider()
             HStack(spacing: 0) {
-                inspector.frame(width: 300).padding(22)
+                ScrollView { inspector.padding(20) }.frame(width: 344)
                 Divider()
                 VStack(spacing: 16) {
                     HStack {
@@ -346,7 +375,7 @@ struct Editor: View {
         .alert("生成当前镜头？", isPresented: $confirmAI) {
             Button("取消", role: .cancel) {}
             Button("生成") { render(ai: true) }
-        } message: { Text("Wan 2.1 根据画面描述生成无声视频，成功后替换当前素材。首次运行下载约 29 GB，分片压缩后约占 15 GB，建议预留 25 GB。") }
+        } message: { Text(useWan22 ? "Wan 2.2 使用当前图片和动作描述，在本机生成 640 × 352、24 fps 的无声镜头。成功后会替换镜头素材，原图文件保留。首次使用请先安装本地模型。" : "Wan 2.1 根据画面描述生成无声视频，成功后替换当前素材。首次运行下载约 29 GB，分片压缩后约占 15 GB，建议预留 25 GB。") }
         .alert("替换当前草稿？", isPresented: $confirmNew) {
             Button("取消", role: .cancel) {}
             Button("新建", role: .destructive) {
@@ -384,9 +413,16 @@ struct Editor: View {
             Text("画面描述").foregroundStyle(.secondary)
             TextEditor(text: $project.shots[index].prompt).font(.body).padding(6)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 6)).frame(minHeight: 58)
+            Picker("视频模型", selection: $useWan22) {
+                Text("2.2 图生视频").tag(true)
+                Text("2.1 文生视频").tag(false)
+            }.pickerStyle(.segmented)
+            let validImage = ["png", "jpg", "jpeg", "webp"].contains(shot.url.pathExtension.lowercased())
+            let hint = useWan22 && !validImage ? "请先导入首帧图片" :
+                useWan22 && shot.seconds > 5 ? "请设置为 2 至 5 秒" : ""
             Button { confirmAI = true } label: {
-                Label("AI 生成本镜", systemImage: "sparkles").frame(maxWidth: .infinity)
-            }.controlSize(.large).disabled(shot.prompt.isEmpty)
+                Label(hint.isEmpty ? "本地生成本镜" : hint, systemImage: "sparkles").frame(maxWidth: .infinity)
+            }.controlSize(.large).disabled(!hint.isEmpty || shot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }.textFieldStyle(.roundedBorder)
     }
 

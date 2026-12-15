@@ -1,4 +1,4 @@
-# 梗场 GengStudio 0.2
+# 梗场 GengStudio 0.4
 
 macOS 中文短剧编辑器。SwiftUI 管理分镜和 AVPlayer 预览，本地 Python 进程合成声音、口型、字幕和 MP4。
 
@@ -22,8 +22,21 @@ macOS 中文短剧编辑器。SwiftUI 管理分镜和 AVPlayer 预览，本地 P
 
 「Seedance 云端整片」将输入的文字提交到火山方舟，使用用户自行提供的 API Key 按账户计费。应用不保存密钥。云端独立成片保留原始音轨，在访达中显示。取消本地等待无法撤销已提交的云端任务。该功能未做真实付费调用验证。
 
-「AI 生成本镜」单独使用 Wan 2.1 生成无声视频。首次下载约 29 GB，分片转为 BF16，建议预留至少 25 GB。完整推理尚未验证。
+「2.1 文生视频」单独使用 Wan 2.1 生成无声视频。首次下载约 29 GB，分片转为 BF16，建议预留至少 25 GB。完整推理尚未验证。
 
 ## 模型和使用范围
 
 本地嘴部动画使用 [Wav2Lip](https://github.com/Rudrabha/Wav2Lip) 的 [ONNX 转换权重](https://huggingface.co/bluefoxcreation/Wav2lip-Onnx) 和 [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) 人脸检测。Wav2Lip 预训练权重及对应生成结果仅供个人非商业研究使用。权重由安装脚本单独下载和校验，不随源码分发。
+
+## Wan 2.2 本地图生视频
+
+在 Apple 芯片 Mac 上执行基础安装后，运行以下命令。模型放在用户的应用支持目录内，安装脚本校验下载文件，重试会复用已校验的文件。权重约 13.3 GiB，另留至少 4 GiB 余量，并为 macOS 交换空间预留足够磁盘。
+
+    bash scripts/setup-wan22.sh
+    bash scripts/package.sh
+
+导入一张横屏图片，填写动作描述，设置 2 至 5 秒，选择「2.2 图生视频」并点击「本地生成本镜」。成功后新视频成为该镜头的素材，原图保留在磁盘上。要重试可重新导入原图。生成时请保持应用打开。可用命令行独立运行，不改草稿，完成后打印输出路径。
+
+    dist/梗场.app/Contents/MacOS/GengStudio --wan22 "/完整路径/首帧.png" 3 "中间的人转身弯腰，从冰柜取出冰棍，举起给右侧女子看。固定镜头。"
+
+此模式采用 [Shuttrr](https://github.com/sarthakrawool/shuttrr) 的 MLX 引擎和 [Wan2.2 TI2V 5B 社区量化模型](https://huggingface.co/SarthakRawool/Wan2.2-TI2V-5B-MLX-8bit-LowMem)。下载后在本地离线推理。模型只接收一张首帧和文字，不读取其余分镜图作为动作约束。横屏预览为 640 × 352，24 fps，20 步，固定种子 42。图片居中裁剪。输出为无声 MP4，台词和字幕由原有合成流程添加。导出 720p 仅改变封装画幅。模型权重及许可文件单独下载，不随应用分发。
