@@ -2,3 +2,5 @@
 .DS_Store
 dist/
 __pycache__/
+.env
+ApiKey.txt

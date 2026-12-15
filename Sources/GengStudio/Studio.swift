@@ -47,9 +47,11 @@ struct Request: Codable {
     let output: String
     let idea: String
     let mode: String
+    let references: [String]
+    let seconds: Int
 }
 
-func process(_ shots: [Shot], ai: Bool, job: Process = Process(), mode: String = "render", idea: String = "", key: String = "") throws -> URL {
+func process(_ shots: [Shot], ai: Bool, job: Process = Process(), mode: String = "render", idea: String = "", key: String = "", references: [String] = [], seconds: Int = 15) throws -> URL {
     let id = UUID().uuidString
     let input = home.appendingPathComponent(id + ".json")
     let writing = mode == "write" || mode == "sample"
@@ -60,7 +62,7 @@ func process(_ shots: [Shot], ai: Bool, job: Process = Process(), mode: String =
         try? fm.removeItem(at: input)
         try? fm.removeItem(at: log)
     }
-    try JSONEncoder().encode(Request(shots: shots, output: output.path, idea: idea, mode: mode)).write(to: input)
+    try JSONEncoder().encode(Request(shots: shots, output: output.path, idea: idea, mode: mode, references: references, seconds: seconds)).write(to: input)
     fm.createFile(atPath: log.path, contents: nil)
     let handle = try FileHandle(forWritingTo: log)
     defer { try? handle.close() }
@@ -168,6 +170,10 @@ struct Editor: View {
     @State private var idea = ""
     @State private var key = ""
     @State private var cloud = false
+    @State private var references: [String] = []
+    @State private var assetID = ""
+    @State private var cloudSeconds = 4
+    @State private var confirmPaid = false
     @State private var confirmAI = false
     @State private var useWan22 = true
     @State private var confirmNew = false
@@ -227,6 +233,8 @@ struct Editor: View {
     func create(_ mode: String) {
         let text = mode == "sample" ? "压岁钱去哪了" : idea
         let secret = mode == "cloud" ? key : ""
+        let inputs = mode == "cloud" ? references : []
+        let seconds = cloudSeconds
         key = ""
         creator = false
         clearPreview()
@@ -236,7 +244,7 @@ struct Editor: View {
         Task {
             do {
                 let result = try await Task.detached {
-                    try process([], ai: false, job: job, mode: mode, idea: text, key: secret)
+                    try process([], ai: false, job: job, mode: mode, idea: text, key: secret, references: inputs, seconds: seconds)
                 }.value
                 guard running === job else { busy = ""; return }
                 running = nil
@@ -263,6 +271,47 @@ struct Editor: View {
         }
     }
 
+    func chooseReference() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg]
+        if panel.runModal() == .OK, let url = panel.url, references.count < 9 {
+            references.append(url.path)
+        }
+    }
+
+    var cloudOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Stepper("Seedance 2.0 Fast · 720p · \(cloudSeconds) 秒", value: $cloudSeconds, in: 4...15)
+            Text("按添加顺序用「图片1」「图片2」引用。含真人人脸请使用方舟已授权素材 ID。").font(.callout)
+            HStack {
+                Button("添加参考图", action: chooseReference)
+                TextField("方舟图片素材 ID", text: $assetID)
+                Button("添加 ID") {
+                    let id = assetID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    references.append(id.hasPrefix("asset://") ? id : "asset://" + id)
+                    assetID = ""
+                }.disabled(assetID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled(references.count >= 9)
+            if !references.isEmpty {
+                ScrollView {
+                    VStack {
+                        ForEach(references.indices, id: \.self) { i in
+                            HStack {
+                                Text("图片\(i+1)")
+                                Text(references[i].hasPrefix("asset://") ? references[i] : URL(fileURLWithPath: references[i]).lastPathComponent)
+                                    .lineLimit(1).help(references[i])
+                                Spacer()
+                                Button("移除") { references.remove(at: i) }
+                            }
+                        }
+                    }
+                }.frame(height: min(108, CGFloat(references.count) * 32))
+            }
+            SecureField("火山方舟 API Key（仅本次使用）", text: $key)
+            Text("仅提交上方文字和所选素材，按方舟账户计费。停止等待不会撤销云端任务。").font(.callout)
+        }
+    }
+
     var creationSheet: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("一句话拍短剧").font(.title.bold())
@@ -273,8 +322,7 @@ struct Editor: View {
             TextField("写下你的梗，例如小时候的压岁钱去哪了", text: $idea, axis: .vertical)
                 .lineLimit(3...6).textFieldStyle(.roundedBorder)
             if cloud {
-                SecureField("火山方舟 API Key（仅本次使用）", text: $key)
-                Text("将上方文字发送至火山方舟，生成 15 秒有声 MP4，按账户计费。完成后在访达显示独立文件。停止等待仍可能计费。")
+                cloudOptions
             } else {
                 Text(hasCast ? "小卖部 · 罗道人、剑侠客、女子   /   5 镜 · 15 秒" : "雪院 · 先生与小夏   /   5 镜 · 15 秒").font(.headline)
                 Text("本地编写四句对白，用固定角色照合成口型和字幕。当前草稿会备份到 previous-draft.json。Wav2Lip 权重仅供非商业研究使用。")
@@ -283,11 +331,19 @@ struct Editor: View {
                 Button("取消") { creator = false; key = "" }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if !cloud { Button("试拍《压岁钱》") { create("sample") } }
-                Button(cloud ? "付费生成并保存" : "编剧并生成") { create(cloud ? "cloud" : "write") }
+                Button(cloud ? "确认生成内容…" : "编剧并生成") {
+                    if cloud { confirmPaid = true } else { create("write") }
+                }
                     .buttonStyle(.borderedProminent)
-                    .disabled(idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (cloud && key.isEmpty))
+                    .disabled(idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (cloud && (key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !assetID.isEmpty)))
             }
-        }.frame(width: 490).padding(28)
+        } .frame(width: 520).padding(24)
+        .alert("提交付费任务？", isPresented: $confirmPaid) {
+            Button("取消", role: .cancel) {}
+            Button("付费生成并保存") { create("cloud") }
+        } message: {
+            Text("火山方舟将接收提示词和 \(references.count) 张参考图或素材 ID，生成 \(cloudSeconds) 秒有声视频。请确认素材使用权及账户费用。")
+        }
     }
 
     func saveMovie() {
@@ -362,7 +418,7 @@ struct Editor: View {
                 }.padding(18)
             }
         }
-        .sheet(isPresented: $creator, onDismiss: { key = "" }) { creationSheet }
+        .sheet(isPresented: $creator, onDismiss: { key = ""; references = []; assetID = "" }) { creationSheet }
         .onDisappear { clearPreview(); if running?.isRunning == true { running?.terminate() } }
         .onChange(of: project) { value in
             clearPreview()
