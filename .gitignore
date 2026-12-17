@@ -4,3 +4,4 @@ dist/
 __pycache__/
 .env
 ApiKey.txt
+百炼-aliyunApiKey.txt
